@@ -2,6 +2,7 @@ import type { Transcript } from '@/types';
 import path from 'path';
 import fs from 'fs';
 import { hexToAss } from './subtitle-templates';
+import { maxUnitsForBox, buildColoredTitleLines, type TitleColorRun } from './title-wrap';
 
 /**
  * OS별 ASS Fontname 매핑.
@@ -61,11 +62,21 @@ export interface TextOverlay {
   fontSize: number;
   color: string;
   bold: boolean;
+  /** 제목 전용 — 기울기(이탤릭). 미지정 시 false. */
+  italic?: boolean;
   x?: number;
   y?: number;
   align?: 'left' | 'center' | 'right';
   /** 제목 박스 너비 (1080 기준). 미지정 시 1080. 줄바꿈 폭 결정. */
   boxWidth?: number;
+  /** 제목 전용 — 외곽선(스트로크) 사용 여부. 미지정 시 true. */
+  strokeEnabled?: boolean;
+  /** 제목 전용 — 외곽선 색 (6자리 hex, # 없이). 미지정 시 '000000'. */
+  strokeColor?: string;
+  /** 제목 전용 — 외곽선 두께 (1920 기준 px). 미지정 시 6. */
+  strokeWidth?: number;
+  /** 제목 전용 — 글자별 색 구간 (원본 텍스트 index 기준). */
+  colorRuns?: TitleColorRun[];
 }
 
 interface BuildOptions {
@@ -73,6 +84,18 @@ interface BuildOptions {
   title?: TextOverlay;
   channel?: TextOverlay;
   subtitle?: SubtitleConfig;
+}
+
+/**
+ * ASS Dialogue 텍스트 escape.
+ * `{` `}`는 override 블록 구분자, `\`는 override 시작이라 리터럴로 못 씀 →
+ * 충돌 문자만 안전하게 치환 (제목은 보통 헤드라인이라 이 문자들이 거의 없음).
+ */
+function assEscapeText(s: string): string {
+  return s
+    .replace(/\\/g, '')
+    .replace(/\{/g, '｛')
+    .replace(/\}/g, '｝');
 }
 
 function toAssTime(seconds: number): string {
@@ -135,11 +158,15 @@ function buildAssHeader(opts: BuildOptions): string {
     );
   }
 
-  // 타이틀 스타일 — 가독성 위해 검정 외곽선 2px 기본
+  // 타이틀 스타일 — 외곽선(스트로크) 색/두께는 사용자 지정 (기본: 검정 6px).
   if (opts.title) {
-    const tColor = hexToAss(opts.title.color, '00');
+    const t = opts.title;
+    const tColor = hexToAss(t.color, '00');
+    const strokeOn = t.strokeEnabled !== false; // 미지정 시 켜짐
+    const outlineColour = hexToAss(t.strokeColor ?? '000000', '00');
+    const outlineW = strokeOn ? Math.max(0, t.strokeWidth ?? 6) : 0;
     styles.push(
-      `Style: Title,${osAwareAssFontName(opts.title.fontName)},${opts.title.fontSize},${tColor},&H000000FF,&H00000000,&H00000000,${opts.title.bold ? -1 : 0},0,0,0,100,100,0,0,1,2,0,8,40,40,180,1`
+      `Style: Title,${osAwareAssFontName(t.fontName)},${t.fontSize},${tColor},&H000000FF,${outlineColour},&H00000000,${t.bold ? -1 : 0},${t.italic ? -1 : 0},0,0,100,100,0,0,1,${outlineW},0,8,40,40,180,1`
     );
   }
 
@@ -412,28 +439,45 @@ export function generateSubtitleFile(
     }
   }
 
-  // 타이틀 — 제목 박스 너비(boxWidth)에 따라 줄바꿈 폭 동적
+  // 타이틀 — 미리보기(clip-editor-v2)와 동일한 줄바꿈/색 로직(buildColoredTitleLines)을 써서
+  // 사용자가 본 줄바꿈·글자별 색이 출력 mp4와 100% 일치하도록 한다.
   if (title && title.text.trim()) {
-    const rawTitle = title.text.trim().replace(/\n+/g, ' ');
-    // boxWidth 미지정 시 1080 기준. 폰트 크기 대비 가용 글자 수 계산.
-    // 한글은 fontSize × 0.95 픽셀폭 차지로 추정 (전각).
-    const safeWidth = (title.boxWidth ?? 1080) * 0.95;
-    const charWidth = title.fontSize * 0.95;
-    const maxChars = Math.max(4, Math.floor(safeWidth / charWidth));
-    // splitKoreanText 재활용 (자연스러운 줄바꿈)
-    const splitLines = splitKoreanText(rawTitle, maxChars);
-    // 너무 길면 마지막 줄에 "…"
-    const trimmed = splitLines.length > 3 ? splitLines.slice(0, 3) : splitLines;
-    if (splitLines.length > 3) {
-      trimmed[2] = (trimmed[2] || '').slice(0, Math.max(0, maxChars - 1)) + '…';
+    const maxUnits = maxUnitsForBox(title.boxWidth ?? 1080, title.fontSize);
+    const coloredLines = buildColoredTitleLines(
+      title.text,
+      maxUnits,
+      title.colorRuns,
+      title.color,
+      3,
+    );
+    // 진단 — 미리보기와 출력이 다를 때 원인 추적용. 새 ASS 제목 코드가 실제로
+    // 어떤 데이터(색 구간 수/박스폭/위치/줄바꿈)를 받는지 터미널에 출력.
+    console.log(
+      `[title-ass] text="${title.text}" boxWidth=${title.boxWidth} fontSize=${title.fontSize} ` +
+        `y=${title.y} colorRuns=${title.colorRuns ? JSON.stringify(title.colorRuns) : 'none'} ` +
+        `stroke=${title.strokeEnabled}/${title.strokeColor}/${title.strokeWidth} ` +
+        `lines=${JSON.stringify(coloredLines.map((l) => l.map((p) => p.text).join('')))}`,
+    );
+    // 각 줄을 \N로 연결, 줄 안의 조각마다 \c 색 태그 부여
+    const titleText = coloredLines
+      .map((pieces) =>
+        pieces
+          .map((p) => `{\\c${hexToAss(p.color, '00')}}${assEscapeText(p.text)}`)
+          .join(''),
+      )
+      .join('\\N');
+    if (titleText) {
+      const clipDuration = endTime - startTime;
+      const tx = title.x ?? 540;
+      const ty = title.y ?? 180;
+      // libass \an8은 '텍스트 윗선(line top)'을 y에 두지만, 미리보기(CSS)/구 drawtext는
+      // '글자 cap'을 y에 둔다. 측정 결과 libass가 0.128×fontSize 만큼 아래에 그려짐
+      // → 그만큼 위로 보정해 미리보기와 세로 위치를 일치시킴.
+      const tyCorrected = Math.round(ty - 0.128 * title.fontSize);
+      const an = alignToAssCode(title.align, 'top');
+      const tags = `{\\an${an}\\pos(${Math.round(tx)},${tyCorrected})}`;
+      events += `Dialogue: 0,${toAssTime(0)},${toAssTime(clipDuration)},Title,,0,0,0,,${tags}${titleText}\n`;
     }
-    const titleText = trimmed.join('\\N');
-    const clipDuration = endTime - startTime;
-    const tx = title.x ?? 540;
-    const ty = title.y ?? 180;
-    const an = alignToAssCode(title.align, 'top');
-    const tags = `{\\an${an}\\pos(${Math.round(tx)},${Math.round(ty)})}`;
-    events += `Dialogue: 0,${toAssTime(0)},${toAssTime(clipDuration)},Title,,0,0,0,,${tags}${titleText}\n`;
   }
 
   // 채널명

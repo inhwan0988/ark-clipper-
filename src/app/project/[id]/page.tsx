@@ -22,6 +22,7 @@ const DEFAULT_CUSTOMIZATION: ClipCustomization = {
   titleFontSize: 86,
   titleColor: 'FFFFFF',
   titleBold: true,
+  titleItalic: false,
   titleAlign: 'center',
   titleX: 540,
   titleY: 198,
@@ -29,6 +30,10 @@ const DEFAULT_CUSTOMIZATION: ClipCustomization = {
   titleXCrop: 540,
   titleYCrop: 220,
   titleBoxWidth: 1000,
+  titleStrokeEnabled: true,
+  titleStrokeColor: '000000',
+  titleStrokeWidth: 6,
+  titleColorRuns: [],
 
   // 배경 영상 (세로 크롭 시)
   bgZoom: 1,
@@ -285,6 +290,16 @@ export default function ProjectPage() {
     }
     // 클립별 customization 사용 — 다른 클립 영향 X
     const eff = (updatedHook.customization as ClipCustomization) || customization;
+    // 진단 — 브라우저 Console에 표시. 편집한 색/박스폭/위치가 서버로 가는지 확인용.
+    console.log('[regenerate] title 보냄:', {
+      usedHookCustomization: !!updatedHook.customization,
+      titleColor: eff.titleColor,
+      titleColorRuns: eff.titleColorRuns,
+      titleBoxWidth: eff.titleBoxWidth,
+      titleY: eff.titleY,
+      titleYCrop: eff.titleYCrop,
+      titleItalic: eff.titleItalic,
+    });
     const layoutForClip = updatedHook.layout || eff.layout;
     const x = layoutForClip === 'crop_vertical' ? eff.titleXCrop : eff.titleX;
     const y = layoutForClip === 'crop_vertical' ? eff.titleYCrop : eff.titleY;
@@ -311,10 +326,15 @@ export default function ProjectPage() {
         fontSize: eff.titleFontSize,
         color: eff.titleColor,
         bold: eff.titleBold,
+        italic: eff.titleItalic,
         align: eff.titleAlign,
         x: eff.titleX,
         y: eff.titleY,
         boxWidth: eff.titleBoxWidth,
+        strokeEnabled: eff.titleStrokeEnabled,
+        strokeColor: eff.titleStrokeColor,
+        strokeWidth: eff.titleStrokeWidth,
+        colorRuns: eff.titleColorRuns,
       },
       channel:
         eff.channelEnabled && eff.channelText.trim()
@@ -351,7 +371,7 @@ export default function ProjectPage() {
         : undefined,
     };
     try {
-      await safeFetch(
+      const res = await safeFetch(
         '/api/clip',
         {
           method: 'POST',
@@ -360,6 +380,14 @@ export default function ProjectPage() {
         },
         '클립 재생성',
       );
+      // 진단 — 서버가 실제로 burn-in한 제목 ASS 줄을 Console에 표시
+      try {
+        const data = await res.json();
+        const dbg = data?.results?.[0]?.titleAssDebug;
+        console.log('[regenerate] 서버가 만든 제목:', dbg ?? '(응답에 없음 — 서버가 옛 코드)');
+      } catch {
+        /* ignore */
+      }
       loadClips();
     } catch (err) {
       setError(err instanceof Error ? err.message : '클립 재생성 실패');
@@ -398,11 +426,16 @@ export default function ProjectPage() {
           fontSize: customization.titleFontSize,
           color: customization.titleColor,
           bold: customization.titleBold,
+          italic: customization.titleItalic,
           align: customization.titleAlign,
           // x, y는 hook별로 레이아웃에 맞게 전달됨
           x: customization.titleX,
           y: customization.titleY,
           boxWidth: customization.titleBoxWidth,
+          strokeEnabled: customization.titleStrokeEnabled,
+          strokeColor: customization.titleStrokeColor,
+          strokeWidth: customization.titleStrokeWidth,
+          colorRuns: customization.titleColorRuns,
         },
         channel: customization.channelEnabled && customization.channelText.trim() ? {
           text: customization.channelText,
@@ -625,9 +658,20 @@ export default function ProjectPage() {
                           }
                         }
                       }
+                      // 진단 — Console에서 다운로드 흐름 확인
+                      console.log('[download] 클릭', {
+                        hookId: hook.id,
+                        clipsLen: clips.length,
+                        matchedId: matched?.id,
+                        matchedStatus: matched?.status,
+                        matchedOutput: matched?.output_path,
+                      });
                       if (matched?.id) {
-                        triggerDownload(`/api/projects/download?clipId=${matched.id}`);
+                        const url = `/api/projects/download?clipId=${matched.id}`;
+                        console.log('[download] triggerDownload 호출:', url);
+                        triggerDownload(url);
                       } else {
+                        console.log('[download] 매칭 클립 없음');
                         setError('다운로드할 클립을 찾을 수 없습니다. 재생성 후 다시 시도해주세요.');
                       }
                     }}
@@ -651,7 +695,9 @@ export default function ProjectPage() {
                         title: changes.title,
                         suggested_hashtags: changes.hashtags,
                         layout: changes.layout,
-                      };
+                        // 에디터가 넘긴 customization을 직접 사용 → 색/위치/박스폭이 항상 출력에 반영
+                        customization: changes.customization,
+                      } as HookSuggestion;
                       const updatedHooks = hooks.map((h, i) => (i === idx ? updatedHook : h));
                       setHooks(updatedHooks);
                       // 해당 클립만 재생성 (전체 재생성 대신)

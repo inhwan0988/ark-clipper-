@@ -17,12 +17,17 @@ interface HookCustomization {
   titleFontSize?: number;
   titleColor?: string;
   titleBold?: boolean;
+  titleItalic?: boolean;
   titleAlign?: 'left' | 'center' | 'right';
   titleX?: number;
   titleY?: number;
   titleXCrop?: number;
   titleYCrop?: number;
   titleBoxWidth?: number;
+  titleStrokeEnabled?: boolean;
+  titleStrokeColor?: string;
+  titleStrokeWidth?: number;
+  titleColorRuns?: Array<{ start: number; end: number; color: string }>;
   channelEnabled?: boolean;
   channelText?: string;
   channelFontName?: string;
@@ -104,7 +109,7 @@ export async function POST(req: Request) {
 
   updateProject(projectId, { status: 'clipping' });
 
-  const results: Array<{ clipId: string; outputPath: string; title: string }> = [];
+  const results: Array<{ clipId: string; outputPath: string; title: string; titleAssDebug?: string }> = [];
   const failures: Array<{ clipId: string; title: string; error: string }> = [];
 
   // 방어층: 길이 < 2초이거나 시간이 비정상이면 skip (의미 없는 클립 방지)
@@ -201,7 +206,57 @@ export async function POST(req: Request) {
             : undefined)
         : subtitle;
 
-      // ASS는 channel+subtitle만. title은 drawtext로 별도 (한국어 폰트 보장)
+      // 제목 위치 — hook.customization 우선. custom_background는 letterbox와 동일 좌표계.
+      const useCropTitlePos = clipLayout === 'crop_vertical';
+      const titleX = cust
+        ? (useCropTitlePos ? cust.titleXCrop : cust.titleX) ?? 540
+        : hook.titleX ?? title?.x ?? 540;
+      const titleY = cust
+        ? (useCropTitlePos ? cust.titleYCrop : cust.titleY) ?? 180
+        : hook.titleY ?? title?.y ?? 180;
+
+      // 제목 overlay — 이제 ASS로 렌더(글자별 색 + 외곽선 색/두께 지원).
+      // 미리보기와 동일한 줄바꿈/색 로직(buildColoredTitleLines)을 subtitle-gen이 사용.
+      const titleOverlay: TextOverlay | undefined =
+        hook.title && hook.title.trim()
+          ? cust
+            ? {
+                text: hook.title,
+                fontName: cust.titleFontName ?? 'Pretendard',
+                fontSize: cust.titleFontSize ?? 86,
+                bold: cust.titleBold ?? true,
+                italic: cust.titleItalic ?? false,
+                color: cust.titleColor ?? 'FFFFFF',
+                x: titleX,
+                y: titleY,
+                align: cust.titleAlign ?? 'center',
+                boxWidth: cust.titleBoxWidth ?? 1080,
+                strokeEnabled: cust.titleStrokeEnabled ?? true,
+                strokeColor: cust.titleStrokeColor ?? '000000',
+                strokeWidth: cust.titleStrokeWidth ?? 6,
+                colorRuns: cust.titleColorRuns,
+              }
+            : title
+              ? {
+                  text: hook.title,
+                  fontName: title.fontName,
+                  fontSize: title.fontSize,
+                  bold: title.bold,
+                  italic: title.italic,
+                  color: title.color,
+                  x: titleX,
+                  y: titleY,
+                  align: title.align ?? 'center',
+                  boxWidth: title.boxWidth ?? 1080,
+                  strokeEnabled: title.strokeEnabled ?? true,
+                  strokeColor: title.strokeColor ?? '000000',
+                  strokeWidth: title.strokeWidth ?? 6,
+                  colorRuns: title.colorRuns,
+                }
+              : undefined
+          : undefined;
+
+      // 자막 + 제목 + 채널을 ASS 파일 하나로 생성.
       // subtitle-gen은 letterbox|crop_vertical만 받음 — custom_background는 letterbox와
       // 시각적으로 동일한 자막 정렬을 쓰므로 letterbox로 mapping.
       const subtitleLayout: 'letterbox' | 'crop_vertical' =
@@ -213,45 +268,23 @@ export async function POST(req: Request) {
         pp.clips,
         clipId,
         subtitleLayout,
-        undefined,
+        titleOverlay,
         channelOverlay,
         subtitleConfig
       );
 
-      // title drawtext payload — hook.customization 우선
-      // custom_background는 letterbox와 동일한 title 좌표계 사용 (titleX/titleY).
-      const useCropTitlePos = clipLayout === 'crop_vertical';
-      const titleX = cust
-        ? (useCropTitlePos ? cust.titleXCrop : cust.titleX) ?? 540
-        : hook.titleX ?? title?.x ?? 540;
-      const titleY = cust
-        ? (useCropTitlePos ? cust.titleYCrop : cust.titleY) ?? 180
-        : hook.titleY ?? title?.y ?? 180;
-      const titleDrawtext = cust
-        ? {
-            text: hook.title,
-            fontName: cust.titleFontName ?? 'Pretendard',
-            fontSize: cust.titleFontSize ?? 86,
-            bold: cust.titleBold ?? true,
-            color: cust.titleColor ?? 'FFFFFF',
-            x: titleX,
-            y: titleY,
-            align: cust.titleAlign ?? 'center',
-            boxWidth: cust.titleBoxWidth ?? 1080,
-          }
-        : title
-          ? {
-              text: hook.title,
-              fontName: title.fontName,
-              fontSize: title.fontSize,
-              bold: title.bold,
-              color: title.color,
-              x: titleX,
-              y: titleY,
-              align: title.align ?? 'center',
-              boxWidth: title.boxWidth ?? 1080,
-            }
-          : undefined;
+      // 진단 — 서버가 실제로 만든 ASS 제목 줄을 응답에 담아 브라우저 Console에서 확인.
+      // 'NEW(ASS)'면 새 코드, 제목 Dialogue가 없으면 옛 drawtext 코드(서버 캐시).
+      let titleAssDebug = '(no title dialogue — 옛 drawtext 코드일 수 있음)';
+      try {
+        const assContent = fs.readFileSync(subtitlePath, 'utf-8');
+        const tl = assContent
+          .split('\n')
+          .find((l) => l.startsWith('Dialogue') && l.includes(',Title,'));
+        if (tl) titleAssDebug = 'NEW(ASS): ' + tl.slice(0, 400);
+      } catch {
+        /* ignore */
+      }
 
       const outputPath = await generateClip({
         projectId,
@@ -272,11 +305,10 @@ export async function POST(req: Request) {
         customBackgroundPath:
           cust?.customBackgroundPath ?? customBackgroundPath,
         backgroundColor: cust?.backgroundColor,
-        titleDrawtext,
       });
 
       updateClip(clipId, { status: 'complete', output_path: outputPath });
-      results.push({ clipId, outputPath, title: hook.title });
+      results.push({ clipId, outputPath, title: hook.title, titleAssDebug });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '클립 생성 실패';
       updateClip(clipId, { status: 'error' });

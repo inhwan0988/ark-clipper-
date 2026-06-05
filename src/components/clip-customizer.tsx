@@ -19,6 +19,8 @@ export interface ClipCustomization {
   titleFontSize: number;
   titleColor: string;
   titleBold: boolean;
+  /** 제목 기울기(이탤릭). 미지정 시 false. */
+  titleItalic?: boolean;
   titleAlign: 'left' | 'center' | 'right';
   // 레이아웃별 독립 위치 저장
   titleX: number;          // 레터박스용 X (텍스트 박스 center, 1080 기준)
@@ -27,6 +29,14 @@ export interface ClipCustomization {
   titleYCrop: number;      // 세로 크롭용 Y
   /** 제목 텍스트 박스 너비 (1080 기준, 줄바꿈 폭 결정) */
   titleBoxWidth: number;
+  /** 제목 외곽선(스트로크) 사용 여부. 미지정 시 true. */
+  titleStrokeEnabled?: boolean;
+  /** 제목 외곽선 색 (6자리 hex, # 없이). 미지정 시 '000000'. */
+  titleStrokeColor?: string;
+  /** 제목 외곽선 두께 (1920 기준 px). 미지정 시 6. */
+  titleStrokeWidth?: number;
+  /** 제목 글자별 색 구간 (제목 텍스트 index 기준). 선택 영역 색 변경에 사용. */
+  titleColorRuns?: Array<{ start: number; end: number; color: string }>;
 
   // 배경 영상 (세로 크롭 시 zoom/pan)
   /** 1.0 = 100%, 1.5 = 150% 확대 */

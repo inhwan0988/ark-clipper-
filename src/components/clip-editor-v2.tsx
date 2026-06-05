@@ -4,7 +4,14 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import type { ClipCustomization } from './clip-customizer';
 import type { Transcript } from '@/types';
 import { getStoredApiKey } from './api-key-settings';
-import { splitTitleLines, maxUnitsForBox, osAwareCssFontFamily } from '@/lib/title-wrap';
+import {
+  maxUnitsForBox,
+  osAwareCssFontFamily,
+  buildColoredTitleLines,
+  mergeColorRun,
+  clampColorRuns,
+  type TitleColorRun,
+} from '@/lib/title-wrap';
 import { maxCharsForFontSize, smartSplitKoreanSubtitle } from './subtitle-indicator';
 
 interface Props {
@@ -32,6 +39,9 @@ interface Props {
     title: string;
     hashtags: string[];
     layout: 'letterbox' | 'crop_vertical' | 'custom_background';
+    /** 저장 시점의 에디터 customization을 명시적으로 전달 → 재생성이 이 값을 그대로 사용
+     *  (부모 state 타이밍에 의존하지 않아 색/위치/박스폭이 항상 출력에 반영됨) */
+    customization: ClipCustomization;
   }) => void;
   onRevert?: () => void;
   customization: ClipCustomization;
@@ -134,6 +144,21 @@ export function ClipEditorV2({
     draftLayout !== (propLayout || customization.layout) ||
     custDirty;
 
+  // 앱 내부 토스트 알림 (저장 완료 등) — 브라우저 alert 대신
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function showToast(msg: string) {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
+  }
+  // 언마운트 시 타이머 정리
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   function handleSave() {
     onSave({
       startTime: draftStartTime,
@@ -141,9 +166,12 @@ export function ClipEditorV2({
       title: draftTitle,
       hashtags: propHashtags || [],
       layout: draftLayout,
+      // 에디터의 현재 customization을 그대로 넘김 (색/위치/박스폭/스트로크 포함)
+      customization,
     });
     // 저장 시점의 customization을 새 기준으로
     initialCustRef.current = customization;
+    showToast('💾 저장 완료! 새 영상 생성 중…');
   }
 
   function handleResetDraft() {
@@ -157,6 +185,19 @@ export function ClipEditorV2({
 
   function updateCust(patch: Partial<ClipCustomization>) {
     onCustomizationChange({ ...customization, ...patch });
+  }
+
+  // 제목 텍스트 변경 — 글자별 색 구간(titleColorRuns)을 새 길이에 맞게 잘라냄.
+  // (텍스트가 짧아지면 범위를 벗어난 색 구간 제거 → 엉뚱한 글자가 색칠되는 것 방지)
+  function updateTitleText(next: string) {
+    setDraftTitle(next);
+    const runs = customization.titleColorRuns;
+    if (runs && runs.length) {
+      const clamped = clampColorRuns(runs as TitleColorRun[], next.length);
+      if (JSON.stringify(clamped) !== JSON.stringify(runs)) {
+        onCustomizationChange({ ...customization, titleColorRuns: clamped });
+      }
+    }
   }
 
   // === 영상 재생 ===
@@ -364,6 +405,13 @@ export function ClipEditorV2({
   const previewBoxRef = useRef<HTMLDivElement>(null);
   // 제목 직접 편집 모드 (미리보기에서 더블클릭 시 활성)
   const [titleEditing, setTitleEditing] = useState(false);
+  // 제목 글자 선택 범위 — 미리보기 인라인 편집창 / 패널 입력란 어느 쪽에서 선택해도 공유.
+  // (선택 영역만 색칠 기능이 양쪽 모두에서 작동하도록)
+  const [titleSel, setTitleSel] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const captureTitleSel = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    setTitleSel({ start: el.selectionStart ?? 0, end: el.selectionEnd ?? 0 });
+  }, []);
   // 자막 직접 편집: 어떤 segment의 index가 편집 중인지 (-1 = 편집 X)
   const [subtitleEditingIdx, setSubtitleEditingIdx] = useState<number>(-1);
   const [subtitleEditDraft, setSubtitleEditDraft] = useState('');
@@ -669,7 +717,14 @@ export function ClipEditorV2({
   const cursorPct = (currentTime / duration) * 100;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-72px)] bg-[#0a1428] overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-72px)] bg-[#0a1428] overflow-hidden relative">
+      {/* 앱 내부 토스트 알림 (저장 완료 등) — 헤더 위에 크게 표시 */}
+      {toast && (
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-[100] px-5 py-3 bg-emerald-600 text-white text-base font-bold rounded-xl shadow-2xl ring-2 ring-emerald-300/60 pointer-events-none whitespace-nowrap flex items-center gap-2">
+          <span className="inline-block w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
+          {toast}
+        </div>
+      )}
       {/* 상단 헤더 — 제목 + 번호/사유 + 액션 */}
       <div className="px-4 py-2 border-b border-[#243a5c] flex items-center justify-between gap-4 bg-[#11203d] shrink-0">
         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -707,11 +762,9 @@ export function ClipEditorV2({
             <button
               onClick={() => {
                 if (isDirty) {
-                  // 저장 안 된 변경 → 자동 저장(=재생성 트리거) 후 안내
+                  // 저장 안 된 변경 → 자동 저장(=재생성 트리거). 토스트로 안내.
                   handleSave();
-                  alert(
-                    '편집 내용을 저장했습니다.\n\n새 영상이 만들어지는 동안(보통 10~30초) 좌측 사이드바에서 이 클립의 썸네일이 갱신됩니다.\n갱신된 후 다시 [📥 다운로드] 버튼을 눌러주세요.',
-                  );
+                  showToast('💾 저장 완료! 영상 생성 중 — 썸네일 갱신 후 다운로드하세요');
                   return;
                 }
                 onDownload();
@@ -906,35 +959,27 @@ export function ClipEditorV2({
                   className="absolute -translate-x-1/2 select-none group"
                   style={{
                     left: `${(titleXVal / 1080) * 100}%`,
-                    // ffmpeg drawtext와 위치 매칭을 위해 CSS line-height의 위쪽 여분을 보정
+                    // ASS(\an8 top) 위치 매칭을 위해 CSS line-height의 위쪽 여분을 보정
                     // (CSS는 line-box top에 (lh-1)/2 * fontSize의 자동 여백이 있음)
                     top: `calc(${(titleYVal / 1920) * 100}% - ${((customization.titleFontSize * 0.125) / 1920) * 100}cqh)`,
                     width: `${(customization.titleBoxWidth / 1080) * 100}%`,
                     fontSize: `${(customization.titleFontSize / 1920) * 100}cqh`,
                     fontWeight: customization.titleBold ? 700 : 400,
+                    fontStyle: customization.titleItalic ? 'italic' : 'normal',
                     color: `#${customization.titleColor}`,
-                    // ffmpeg borderw(fontSize × 0.04, bold 시 0.06)와 동일 비율의 8방향 stroke
-                    textShadow: (() => {
-                      const factor = customization.titleBold ? 0.06 : 0.04;
-                      const sw = `${((customization.titleFontSize * factor) / 1920) * 100}cqh`;
-                      return [
-                        `-${sw} -${sw} 0 #000`,
-                        `0 -${sw} 0 #000`,
-                        `${sw} -${sw} 0 #000`,
-                        `${sw} 0 0 #000`,
-                        `${sw} ${sw} 0 #000`,
-                        `0 ${sw} 0 #000`,
-                        `-${sw} ${sw} 0 #000`,
-                        `-${sw} 0 0 #000`,
-                      ].join(', ');
-                    })(),
+                    // ASS 출력과 동일한 외곽선(스트로크) — 색/두께 사용자 지정.
+                    // paintOrder 'stroke fill' → 외곽선이 글자 뒤로 깔려 libass와 유사.
+                    WebkitTextStroke: (customization.titleStrokeEnabled ?? true)
+                      ? `${((customization.titleStrokeWidth ?? 6) / 1920) * 100}cqh #${customization.titleStrokeColor ?? '000000'}`
+                      : undefined,
+                    paintOrder: 'stroke fill',
                     fontFamily: osAwareCssFontFamily(customization.titleFontName),
-                    // 줄 높이를 픽셀 비율로 명시 (ffmpeg lineHeight = fontSize × 1.25 와 동일)
+                    // 줄 높이를 픽셀 비율로 명시 (libass 줄 간격과 유사)
                     lineHeight: 1.25,
                     letterSpacing: 'normal',
                     padding: 0,
                     margin: 0,
-                    // ffmpeg drawtext와 동일하게 사전 분할된 줄만 표시 (auto-wrap X)
+                    // 사전 분할된 줄만 표시 (auto-wrap X) — buildColoredTitleLines가 줄바꿈 담당
                     whiteSpace: 'pre',
                     textAlign: customization.titleAlign,
                     cursor: titleEditing ? 'text' : isMoving ? 'grabbing' : 'grab',
@@ -957,11 +1002,41 @@ export function ClipEditorV2({
                         : 'border-[#4988C4]/0 group-hover:border-[#4988C4]/80'
                     }`}
                   />
-                  {titleEditing ? (
+                  {/* 색 적용된 줄 — 편집 중에도 항상 표시 (편집해도 글자별 색이 안 사라짐).
+                      ASS 출력과 동일한 split + 색 → 사용자가 보는 그대로가 .mp4로 나옴 */}
+                  {buildColoredTitleLines(
+                    draftTitle,
+                    maxUnitsForBox(
+                      customization.titleBoxWidth,
+                      customization.titleFontSize,
+                    ),
+                    customization.titleColorRuns as TitleColorRun[] | undefined,
+                    customization.titleColor,
+                    3,
+                  ).map((pieces, li) => (
+                    <div key={li}>
+                      {pieces.length === 0
+                        ? '​'
+                        : pieces.map((p, pi) => (
+                            <span key={pi} style={{ color: `#${p.color}` }}>
+                              {p.text}
+                            </span>
+                          ))}
+                    </div>
+                  ))}
+                  {/* 편집 모드 — 색 글자 위에 투명한 입력층을 얹어 타이핑/선택만 받음.
+                      글자 색(span)은 그대로 보이고, 이 textarea는 글자색 투명 + 커서만 보임. */}
+                  {titleEditing && (
                     <textarea
                       autoFocus
                       value={draftTitle}
-                      onChange={(e) => setDraftTitle(e.target.value)}
+                      onChange={(e) => {
+                        updateTitleText(e.target.value);
+                        requestAnimationFrame(() => captureTitleSel(e.target));
+                      }}
+                      onSelect={(e) => captureTitleSel(e.currentTarget)}
+                      onKeyUp={(e) => captureTitleSel(e.currentTarget)}
+                      onMouseUp={(e) => captureTitleSel(e.currentTarget)}
                       onBlur={() => setTitleEditing(false)}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setTitleEditing(false);
@@ -969,27 +1044,17 @@ export function ClipEditorV2({
                           setTitleEditing(false);
                         }
                       }}
-                      rows={Math.max(1, draftTitle.split('\n').length)}
-                      className="w-full bg-transparent outline-none resize-none text-center"
+                      className="absolute inset-0 w-full h-full bg-transparent outline-none resize-none overflow-hidden"
                       style={{
                         font: 'inherit',
-                        color: 'inherit',
+                        color: 'transparent',
+                        caretColor: `#${customization.titleColor}`,
                         textAlign: customization.titleAlign,
-                        textShadow: 'inherit',
+                        WebkitTextStroke: '0',
                         lineHeight: 'inherit',
+                        whiteSpace: 'pre-wrap',
                       }}
                     />
-                  ) : (
-                    // ffmpeg와 동일한 split 로직 — 사용자가 보는 그대로가 .mp4로 나옴
-                    splitTitleLines(
-                      draftTitle,
-                      maxUnitsForBox(
-                        customization.titleBoxWidth,
-                        customization.titleFontSize,
-                      ),
-                    )
-                      .slice(0, 3)
-                      .join('\n')
                   )}
                   {!titleEditing && (
                     <>
@@ -1243,7 +1308,9 @@ export function ClipEditorV2({
             {activeTab === 'title' && (
               <TitlePanel
                 draftTitle={draftTitle}
-                setDraftTitle={setDraftTitle}
+                setDraftTitle={updateTitleText}
+                titleSel={titleSel}
+                onTitleSelect={captureTitleSel}
                 customization={customization}
                 updateCust={updateCust}
                 transcript={transcript}
@@ -1490,6 +1557,8 @@ export function ClipEditorV2({
 function TitlePanel({
   draftTitle,
   setDraftTitle,
+  titleSel,
+  onTitleSelect,
   customization,
   updateCust,
   transcript,
@@ -1500,6 +1569,8 @@ function TitlePanel({
 }: {
   draftTitle: string;
   setDraftTitle: (s: string) => void;
+  titleSel: { start: number; end: number };
+  onTitleSelect: (el: HTMLTextAreaElement | null) => void;
   customization: ClipCustomization;
   updateCust: (p: Partial<ClipCustomization>) => void;
   transcript?: Transcript | null;
@@ -1513,6 +1584,41 @@ function TitlePanel({
   const [error, setError] = useState<string | null>(null);
   // transcript prop이 없으면 직접 fetch 로 폴백
   const [localTranscript, setLocalTranscript] = useState<Transcript | null>(null);
+
+  // 제목 글자 선택 — 미리보기/패널 어느 textarea에서 선택해도 공유(titleSel).
+  const titleTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const sel = titleSel;
+  const hasSelection = sel.end > sel.start;
+  const runs = (customization.titleColorRuns ?? []) as TitleColorRun[];
+
+  // 선택 영역의 현재 색 (구간 시작 글자 기준). 없으면 기본색.
+  const selectionColor = (() => {
+    if (!hasSelection) return customization.titleColor;
+    for (const r of runs) {
+      if (sel.start >= r.start && sel.start < r.end) return r.color;
+    }
+    return customization.titleColor;
+  })();
+
+  // 색 적용 — 선택 영역이 있으면 그 구간만, 없으면 전체 기본색.
+  // 클릭 순간 포커스를 가진 textarea(미리보기 인라인 or 패널)의 실시간 선택을 우선 사용,
+  // 없으면 공유 titleSel을 fallback. (색 버튼은 mousedown 차단으로 선택을 잃지 않음)
+  function applyTitleColor(c: string) {
+    const active = document.activeElement;
+    let start = sel.start;
+    let end = sel.end;
+    if (active && active.tagName === 'TEXTAREA') {
+      const t = active as HTMLTextAreaElement;
+      start = t.selectionStart ?? sel.start;
+      end = t.selectionEnd ?? sel.end;
+    }
+    if (end > start) {
+      updateCust({ titleColorRuns: mergeColorRun(runs, start, end, c) });
+      // 색은 편집 중에도 미리보기에 바로 반영됨(투명 입력층 + 색 span). 편집 모드 유지.
+    } else {
+      updateCust({ titleColor: c });
+    }
+  }
 
   useEffect(() => {
     if (transcript && transcript.segments && transcript.segments.length > 0) return;
@@ -1645,6 +1751,10 @@ function TitlePanel({
               key={i}
               onClick={() => {
                 setDraftTitle(t);
+                // 제목 전체 교체 → 기존 글자별 색 구간 초기화
+                if ((customization.titleColorRuns?.length ?? 0) > 0) {
+                  updateCust({ titleColorRuns: [] });
+                }
               }}
               className={`w-full text-left px-2.5 py-2 rounded text-sm hover:bg-[#1a2d4d] transition border ${
                 draftTitle === t
@@ -1662,12 +1772,23 @@ function TitlePanel({
         </div>
       )}
 
-      {/* 제목 텍스트는 위에 textarea로 */}
+      {/* 제목 텍스트 — 글자를 드래그로 선택하면 그 부분만 색을 바꿀 수 있음 */}
       <div>
-        <label className="block text-[11px] text-gray-500 mb-1">제목</label>
+        <label className="block text-[11px] text-gray-500 mb-1">
+          제목 <span className="text-gray-600">(글자를 선택하면 부분 색 변경)</span>
+        </label>
         <textarea
+          ref={titleTextareaRef}
           value={draftTitle}
-          onChange={(e) => setDraftTitle(e.target.value)}
+          onChange={(e) => {
+            setDraftTitle(e.target.value);
+            // onChange 직후 selection 위치도 갱신
+            requestAnimationFrame(() => onTitleSelect(titleTextareaRef.current));
+          }}
+          onSelect={(e) => onTitleSelect(e.currentTarget)}
+          onKeyUp={(e) => onTitleSelect(e.currentTarget)}
+          onMouseUp={(e) => onTitleSelect(e.currentTarget)}
+          onFocus={(e) => onTitleSelect(e.currentTarget)}
           rows={2}
           className="w-full px-3 py-2 bg-[#0a1428] border border-[#243a5c] rounded text-white text-sm focus:outline-none focus:border-[#4988C4] resize-none"
           placeholder="쇼츠 제목 입력"
@@ -1698,12 +1819,28 @@ function TitlePanel({
         />
       </Row>
 
-      <Row label="색상">
-        <CircleColorPicker
-          value={customization.titleColor}
-          onChange={(c) => updateCust({ titleColor: c })}
-        />
-      </Row>
+      {/* 색상 — 글자 선택 시 그 부분만, 선택 없으면 전체 기본색 */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <label className="text-xs text-gray-400">색상</label>
+          {hasSelection ? (
+            <span className="text-[10px] text-[#4988C4] font-bold">
+              선택한 {sel.end - sel.start}글자에 적용
+            </span>
+          ) : (
+            <span className="text-[10px] text-gray-500">전체 기본색</span>
+          )}
+        </div>
+        <CircleColorPicker value={selectionColor} onChange={applyTitleColor} />
+        {runs.length > 0 && (
+          <button
+            onClick={() => updateCust({ titleColorRuns: [] })}
+            className="text-[10px] text-gray-500 hover:text-gray-300 underline"
+          >
+            글자별 색 초기화 (전체 기본색으로)
+          </button>
+        )}
+      </div>
 
       <Row label="굵게">
         <Toggle
@@ -1711,6 +1848,42 @@ function TitlePanel({
           onChange={(v) => updateCust({ titleBold: v })}
         />
       </Row>
+
+      <Row label="기울기">
+        <Toggle
+          on={customization.titleItalic ?? false}
+          onChange={(v) => updateCust({ titleItalic: v })}
+        />
+      </Row>
+
+      {/* 스트로크 (외곽선) — 색/두께 조절. 출력 ASS Outline과 동일. */}
+      <div className="pt-2 border-t border-[#243a5c] space-y-2.5">
+        <Row label="스트로크">
+          <Toggle
+            on={customization.titleStrokeEnabled ?? true}
+            onChange={(v) => updateCust({ titleStrokeEnabled: v })}
+          />
+        </Row>
+        {(customization.titleStrokeEnabled ?? true) && (
+          <>
+            <Row label="색">
+              <CircleColorPicker
+                value={customization.titleStrokeColor ?? '000000'}
+                onChange={(c) => updateCust({ titleStrokeColor: c })}
+              />
+            </Row>
+            <Row label="두께">
+              <NumberStepper
+                value={customization.titleStrokeWidth ?? 6}
+                onChange={(v) => updateCust({ titleStrokeWidth: v })}
+                min={0}
+                max={30}
+                step={1}
+              />
+            </Row>
+          </>
+        )}
+      </div>
 
       {/* 위치 정렬 preset — 가운데는 좌우만, 위/아래는 Y만 */}
       <Row label="정렬">
@@ -2355,6 +2528,9 @@ function CircleColorPicker({
         return (
           <button
             key={c.hex}
+            // mousedown 기본동작 차단 → 제목 textarea의 글자 선택을 잃지 않음
+            // (선택 영역만 색칠 기능이 작동하려면 선택이 유지돼야 함)
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => onChange(c.hex)}
             title={c.name}
             className={`w-7 h-7 rounded-full border-2 transition flex items-center justify-center ${

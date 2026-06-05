@@ -3,23 +3,9 @@ import { PATHS, ensureDir } from './paths';
 import { getProjectPaths } from './db';
 import { emitProgress } from './progress-bus';
 import { updateProject } from './db';
-import { ffmpegEscapePath, resolveFontFile } from './fonts';
-import { splitTitleLines, maxUnitsForBox } from './title-wrap';
+import { ffmpegEscapePath } from './fonts';
 import path from 'path';
 import fs from 'fs';
-
-/**
- * drawtext text escape — backslash, single quote, colon, percent.
- * single quote는 ffmpeg single-quoted string 안에서 escape가 까다로워
- * 시각적으로 동일한 U+2019(’)로 대체 (가장 안전).
- */
-function escapeDrawtextText(s: string): string {
-  return s
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, '’')
-    .replace(/:/g, '\\:')
-    .replace(/%/g, '\\%');
-}
 
 export async function extractAudio(projectId: string): Promise<string> {
   const pp = getProjectPaths(projectId);
@@ -132,21 +118,6 @@ export interface ClipOptions {
    * layout이 'custom_background'가 아니면 무시.
    */
   customBackgroundPath?: string;
-  /**
-   * 제목 burn-in (drawtext) — 한국어 폰트가 ASS subtitle filter에서 깨지는 문제 회피.
-   * fontfile 절대경로를 직접 사용해 확실히 렌더.
-   */
-  titleDrawtext?: {
-    text: string;
-    fontName: string;       // resolveFontFile로 fontFile 경로 결정
-    fontSize: number;
-    bold: boolean;
-    color: string;          // hex (예: "FFFFFF")
-    x: number;              // 1080 기준 (좌상단)
-    y: number;              // 1920 기준 (좌상단)
-    align: 'left' | 'center' | 'right';
-    boxWidth: number;       // 1080 기준
-  };
 }
 
 const OUTPUT_W = 1080;
@@ -239,71 +210,31 @@ export async function generateClip(opts: ClipOptions): Promise<string> {
     // custom_background는 sourceVf 단계 후 overlay로 캔버스를 만들고 → canvasVf를 적용.
     let canvasVf = '';
 
-    // 자막 + 채널명을 ASS 파일 하나로 burn-in (title은 drawtext로 별도 처리)
+    // 자막 + 제목 + 채널명을 ASS 파일 하나로 burn-in.
+    // 제목도 ASS로 렌더 → 글자별 색 + 외곽선 색/두께 조절 가능 (drawtext는 단색만 가능했음).
     if (opts.subtitlePath && fs.existsSync(opts.subtitlePath)) {
       const escapedPath = ffmpegEscapePath(opts.subtitlePath);
       // ARC_FONTS_DIR(번들된 Pretendard 등)을 우선 사용해야 ASS가 한글 폰트를 찾음.
       // Windows에서 시스템 폰트 폴더만 가리키면 ASS가 Pretendard fontfamily를 못 찾아 □□□.
       const bundledFontsDir = process.env.ARC_FONTS_DIR;
+      // dev 모드(next dev)에선 ARC_FONTS_DIR이 안 넘어옴 → 번들 폰트(public/fonts)로 직접 fallback.
+      // 이게 없으면 libass가 'Pretendard'를 못 찾아 한글 제목/자막이 통째로 안 그려짐(투명).
+      const devFontsDir = path.join(process.cwd(), 'public', 'fonts');
       const systemFontsDir =
         process.platform === 'darwin'
           ? '/System/Library/Fonts'
           : process.platform === 'win32'
             ? 'C:/Windows/Fonts'
             : '/usr/share/fonts';
-      const fontsdirRaw = bundledFontsDir && fs.existsSync(bundledFontsDir)
-        ? bundledFontsDir
-        : systemFontsDir;
+      const fontsdirRaw =
+        bundledFontsDir && fs.existsSync(bundledFontsDir)
+          ? bundledFontsDir
+          : fs.existsSync(devFontsDir)
+            ? devFontsDir
+            : systemFontsDir;
+      console.log(`[subtitles] fontsdir=${fontsdirRaw}`);
       const fontsdir = ffmpegEscapePath(fontsdirRaw);
       canvasVf += (canvasVf ? ',' : '') + `subtitles='${escapedPath}':fontsdir='${fontsdir}':charenc=UTF-8`;
-    }
-
-    // 제목 burn-in — drawtext filter (fontfile 절대경로 사용)
-    // bold는 (a) borderw 두껍게 + (b) double-draw(글자를 약간 어긋난 위치에 한 번 더 그림)로
-    //   실제 글자 stroke가 두꺼워진 효과를 냄. face_index는 ffmpeg 호환성 떨어져 안 씀.
-    if (opts.titleDrawtext && opts.titleDrawtext.text.trim()) {
-      const t = opts.titleDrawtext;
-      const fontPath = resolveFontFile(t.fontName, t.bold);
-      // 진단: 폰트 파일 실제 존재 여부 로그 (Windows에서 한글 □□□ 문제 추적)
-      const fontExists = fs.existsSync(fontPath);
-      console.log(`[drawtext] fontPath=${fontPath} (exists=${fontExists}, bold=${t.bold})`);
-      if (!fontExists) {
-        console.error(`[drawtext] ⚠️ FONT FILE NOT FOUND: ${fontPath}`);
-      }
-      const fontFile = ffmpegEscapePath(fontPath);
-      const maxUnits = maxUnitsForBox(t.boxWidth, t.fontSize);
-      const lines = splitTitleLines(t.text, maxUnits).slice(0, 3);
-      const lineHeight = Math.round(t.fontSize * 1.25);
-      const colorHex = t.color.replace(/^#/, '').toUpperCase();
-      const borderW = t.bold
-        ? Math.max(4, Math.round(t.fontSize * 0.08))
-        : Math.max(2, Math.round(t.fontSize * 0.04));
-      // bold면 글자를 살짝 어긋난 위치에 한 번 더 그려서 stroke 두께를 키움 (fake bold)
-      const offsets = t.bold ? [-1, 0, 1] : [0];
-      lines.forEach((line, i) => {
-        const escaped = escapeDrawtextText(line);
-        const yPos = t.y + i * lineHeight;
-        offsets.forEach((dx) => {
-          let xExpr: string;
-          if (t.align === 'center' || !t.align) {
-            xExpr = `${t.x}-text_w/2${dx >= 0 ? '+' : ''}${dx}`;
-          } else if (t.align === 'right') {
-            xExpr = `${t.x}-text_w${dx >= 0 ? '+' : ''}${dx}`;
-          } else {
-            xExpr = `${t.x}${dx >= 0 ? '+' : ''}${dx}`;
-          }
-          canvasVf +=
-            (canvasVf ? ',' : '') +
-            `drawtext=fontfile='${fontFile}'` +
-            `:text='${escaped}'` +
-            `:x='${xExpr}'` +
-            `:y=${yPos}` +
-            `:fontsize=${t.fontSize}` +
-            `:fontcolor=0x${colorHex}` +
-            `:borderw=${borderW}` +
-            `:bordercolor=black`;
-        });
-      });
     }
 
     // 배속 처리 (1.0이 아닐 때만 setpts/atempo 추가).

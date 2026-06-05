@@ -18,7 +18,9 @@ export async function triggerDownload(url: string, filename?: string) {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      console.log(`[download] fetch 시도 ${attempt}: ${url}`);
       const res = await fetch(url);
+      console.log(`[download] 응답 status=${res.status} ok=${res.ok}`);
 
       if (!res.ok) {
         const data = await res
@@ -51,6 +53,7 @@ export async function triggerDownload(url: string, filename?: string) {
       const cdFilename = extractFilenameFromContentDisposition(cdHeader);
       const finalName = filename || cdFilename || guessFilenameFromUrl(url);
 
+      console.log(`[download] blob size=${blob.size}, filename=${finalName} — a.click() 실행`);
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = blobUrl;
@@ -61,6 +64,7 @@ export async function triggerDownload(url: string, filename?: string) {
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+      console.log(`[download] a.click() 완료`);
       return;
     } catch (e) {
       lastErr = e instanceof Error ? e : new Error(String(e));
