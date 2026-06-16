@@ -603,30 +603,42 @@ export default function ProjectPage() {
                   startPipeline();
                 }}
               />
-              {hooks[selectedHookIdx] && (
+              {hooks[selectedHookIdx] && (() => {
+                // 현재 hook ↔ clip 매칭 (status / download 공통)
+                const _hook = hooks[selectedHookIdx];
+                let _matched: Clip | undefined = _hook.id
+                  ? clips.find((c) => c.id === _hook.id)
+                  : undefined;
+                if (!_matched) {
+                  let bestDist = Infinity;
+                  for (const c of clips) {
+                    const d =
+                      Math.abs(c.start_time - _hook.start_time) +
+                      Math.abs(c.end_time - _hook.end_time);
+                    if (d < bestDist) {
+                      bestDist = d;
+                      _matched = c;
+                    }
+                  }
+                }
+                const matchedClip = _matched;
+                return (
                 <div className="flex-1 min-w-0">
                   <ClipEditorV2
                     key={hooks[selectedHookIdx].id || selectedHookIdx}
                     projectId={id}
                     videoSrc={videoSrc}
+                    clipStatus={matchedClip?.status}
                     onDownload={() => {
-                      // 현재 hook과 매칭되는 clip의 mp4 다운로드
-                      const hook = hooks[selectedHookIdx];
-                      let matched = hook.id ? clips.find((c) => c.id === hook.id) : undefined;
-                      if (!matched) {
-                        let bestDist = Infinity;
-                        for (const c of clips) {
-                          const d =
-                            Math.abs(c.start_time - hook.start_time) +
-                            Math.abs(c.end_time - hook.end_time);
-                          if (d < bestDist) {
-                            bestDist = d;
-                            matched = c;
-                          }
-                        }
-                      }
-                      if (matched?.id) {
-                        triggerDownload(`/api/projects/download?clipId=${matched.id}`);
+                      if (matchedClip?.id) {
+                        // cache buster — created_at + status로 서버/중간 캐시 우회
+                        // (재생성 시 created_at은 그대로지만 status는 processing→complete로 바뀜)
+                        const cacheKey = encodeURIComponent(
+                          `${matchedClip.created_at}|${matchedClip.status}`,
+                        );
+                        triggerDownload(
+                          `/api/projects/download?clipId=${matchedClip.id}&t=${cacheKey}`,
+                        );
                       } else {
                         setError('다운로드할 클립을 찾을 수 없습니다. 재생성 후 다시 시도해주세요.');
                       }
@@ -671,7 +683,8 @@ export default function ProjectPage() {
                     }}
                   />
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

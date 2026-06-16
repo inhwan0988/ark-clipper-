@@ -51,6 +51,9 @@ export async function GET(req: Request) {
       'Content-Length': stat.size.toString(),
       'Content-Type': 'video/mp4',
       'Content-Disposition': `attachment; filename="${encodeURIComponent(fileName)}"`,
+      // 재생성 후 옛 mp4를 받아가는 버그 방지 — 브라우저/중간 캐시 모두 무효화
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      Pragma: 'no-cache',
     },
   });
 }

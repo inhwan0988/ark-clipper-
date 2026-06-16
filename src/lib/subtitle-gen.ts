@@ -317,6 +317,14 @@ export function generateSubtitleFile(
 ): string {
   const outputPath = path.join(outputDir, `${clipId}.ass`);
 
+  // 진단 로그 — "채널명이 안 나옴" 버그 추적용 (v0.4.5)
+  console.log(
+    '[generateSubtitleFile] clipId=',
+    clipId,
+    'channel=',
+    channel ? { text: channel.text, x: channel.x, y: channel.y, align: channel.align } : 'undefined',
+  );
+
   const header = buildAssHeader({ layout, title, channel, subtitle });
 
   let events = '';
@@ -437,7 +445,8 @@ export function generateSubtitleFile(
   }
 
   // 채널명
-  if (channel && channel.text.trim()) {
+  const channelDialogueAdded = !!(channel && channel.text.trim());
+  if (channelDialogueAdded && channel) {
     const clipDuration = endTime - startTime;
     const cx = channel.x ?? 540;
     const cy = channel.y ?? 1840;
@@ -445,6 +454,7 @@ export function generateSubtitleFile(
     const tags = `{\\an${an}\\pos(${Math.round(cx)},${Math.round(cy)})}`;
     events += `Dialogue: 0,${toAssTime(0)},${toAssTime(clipDuration)},Channel,,0,0,0,,${tags}${channel.text.trim()}\n`;
   }
+  console.log('[generateSubtitleFile] channelDialogueAdded=', channelDialogueAdded);
 
   fs.writeFileSync(outputPath, header + events, 'utf-8');
   return outputPath;
