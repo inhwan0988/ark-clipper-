@@ -26,6 +26,11 @@ interface Props {
   onBack?: () => void;
   /** 현재 클립의 mp4 다운로드 (헤더에 📥 버튼 표시) */
   onDownload?: () => void;
+  /**
+   * 매칭 clip의 status. 'processing'/'pending'이면 다운로드 버튼 비활성화.
+   * (저장 직후 재생성 중에 옛 mp4를 받아가는 버그 방지)
+   */
+  clipStatus?: 'complete' | 'processing' | 'pending' | 'error';
   onSave: (changes: {
     startTime: number;
     endTime: number;
@@ -79,6 +84,7 @@ export function ClipEditorV2({
   reason,
   onBack,
   onDownload,
+  clipStatus,
   onSave,
   onRevert,
   customization,
@@ -703,33 +709,49 @@ export function ClipEditorV2({
           )}
         </div>
         <div className="flex gap-2">
-          {onDownload && (
-            <button
-              onClick={() => {
-                if (isDirty) {
-                  // 저장 안 된 변경 → 자동 저장(=재생성 트리거) 후 안내
-                  handleSave();
-                  alert(
-                    '편집 내용을 저장했습니다.\n\n새 영상이 만들어지는 동안(보통 10~30초) 좌측 사이드바에서 이 클립의 썸네일이 갱신됩니다.\n갱신된 후 다시 [📥 다운로드] 버튼을 눌러주세요.',
-                  );
-                  return;
-                }
-                onDownload();
-              }}
-              className={`px-3 py-1.5 border rounded text-xs transition flex items-center gap-1 ${
-                isDirty
-                  ? 'bg-orange-500/20 border-orange-500/50 text-orange-200 hover:bg-orange-500/30'
-                  : 'bg-[#11203d] border-[#243a5c] text-gray-100 hover:bg-[#1a2d4d]'
-              }`}
-              title={
-                isDirty
-                  ? '변경사항이 저장 안 됨 — 클릭하면 자동 저장 + 재생성 (완료 후 다시 다운로드 가능)'
-                  : '이 쇼츠 MP4 다운로드'
-              }
-            >
-              {isDirty ? '💾 저장하고 재생성' : '📥 MP4 다운로드'}
-            </button>
-          )}
+          {onDownload && (() => {
+            // 재생성 중에는 다운로드 차단 — 옛 mp4(채널명 변경 전)를 받아가는 버그 방지
+            const isRegenerating =
+              clipStatus === 'processing' || clipStatus === 'pending';
+            const disabled = isRegenerating && !isDirty;
+            const label = isDirty
+              ? '💾 저장하고 재생성'
+              : isRegenerating
+              ? '⏳ 재생성 중…'
+              : '📥 MP4 다운로드';
+            const titleText = isDirty
+              ? '변경사항이 저장 안 됨 — 클릭하면 자동 저장 + 재생성 (완료 후 다시 다운로드 가능)'
+              : isRegenerating
+              ? '재생성 중 — 끝나면 다시 시도 (좌측 사이드바에서 썸네일이 갱신되면 완료)'
+              : '이 쇼츠 MP4 다운로드';
+            return (
+              <button
+                onClick={() => {
+                  if (disabled) return;
+                  if (isDirty) {
+                    // 저장 안 된 변경 → 자동 저장(=재생성 트리거) 후 안내
+                    handleSave();
+                    alert(
+                      '편집 내용을 저장했습니다.\n\n새 영상이 만들어지는 동안(보통 10~30초) 좌측 사이드바에서 이 클립의 썸네일이 갱신됩니다.\n갱신된 후 다시 [📥 다운로드] 버튼을 눌러주세요.',
+                    );
+                    return;
+                  }
+                  onDownload();
+                }}
+                disabled={disabled}
+                className={`px-3 py-1.5 border rounded text-xs transition flex items-center gap-1 ${
+                  isDirty
+                    ? 'bg-orange-500/20 border-orange-500/50 text-orange-200 hover:bg-orange-500/30'
+                    : isRegenerating
+                    ? 'bg-[#1a2d4d] border-[#243a5c] text-gray-400 cursor-not-allowed opacity-60'
+                    : 'bg-[#11203d] border-[#243a5c] text-gray-100 hover:bg-[#1a2d4d]'
+                }`}
+                title={titleText}
+              >
+                {label}
+              </button>
+            );
+          })()}
           {onRevert && (
             <button
               onClick={onRevert}

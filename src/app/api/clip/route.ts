@@ -175,6 +175,17 @@ export async function POST(req: Request) {
               }
             : undefined)
         : channel;
+      // 진단 로그 — "채널명이 안 나옴" 버그 추적용 (v0.4.5)
+      console.log(
+        '[clip route] channelOverlay:',
+        channelOverlay
+          ? { text: channelOverlay.text, fromCust: !!cust }
+          : 'undefined',
+        '| cust.channelEnabled=',
+        cust?.channelEnabled,
+        '| cust.channelText=',
+        cust?.channelText,
+      );
 
       // 자막 (hook 전용 customization이 있으면 그것 사용)
       const subtitleConfig: SubtitleConfig | undefined = cust
